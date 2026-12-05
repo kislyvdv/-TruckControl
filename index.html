@@ -176,6 +176,21 @@ function removeFuelCard(name){if(!confirm('Удалить топливную к�
 const tripDocs=t=>db.docs.filter(d=>d.tripId===t.id || (!d.tripId && d.trip===t.no));
 const tripExpenses=t=>db.expenses.filter(e=>e.tripId===t.id || (!e.tripId && e.trip===t.no));
 const tripFuel=t=>db.fuel.filter(f=>f.tripId===t.id || (!f.tripId && f.trip===t.no));
+// Денежный баланс считается отдельно по каждой валюте, без смешивания KZT/USD/EUR и т.д.
+function tripMoney(t){
+ const ex=tripExpenses(t), fu=tripFuel(t), currencies=[...new Set([...ex,...fu].map(x=>x.currency||'KZT'))];
+ const result={};
+ for(const cur of currencies){
+  const er=ex.filter(x=>(x.currency||'KZT')===cur), fr=fu.filter(x=>(x.currency||'KZT')===cur);
+  const withdrawn=er.filter(x=>x.operationType==='withdrawal'||x.category==='Снятие наличных').reduce((a,x)=>a+Number(x.amount||0),0);
+  const cashSpent=er.filter(x=>!(x.operationType==='withdrawal'||x.category==='Снятие наличных')&&x.payment!=='card').reduce((a,x)=>a+Number(x.amount||0),0)+fr.filter(x=>(x.payment||'cash')==='cash').reduce((a,x)=>a+Number(x.cost||0),0);
+  const cardSpent=er.filter(x=>!(x.operationType==='withdrawal'||x.category==='Снятие наличных')&&x.payment==='card').reduce((a,x)=>a+Number(x.amount||0),0)+fr.filter(x=>x.payment==='card'||x.payment==='fuelcard').reduce((a,x)=>a+Number(x.cost||0),0);
+  result[cur]={withdrawn,cashSpent,cardSpent,cashBalance:withdrawn-cashSpent};
+ }
+ return result;
+}
+function moneyLines(rows,key){return Object.entries(rows).map(([cur,v])=>`${Number(v[key]||0).toLocaleString('ru-RU',{maximumFractionDigits:2})} ${cur}`).join(' • ')||'0';}
+function activeMoneyTotals(){const total={};db.trips.forEach(t=>{for(const [cur,v] of Object.entries(tripMoney(t))){total[cur] ||= {withdrawn:0,cashSpent:0,cardSpent:0,cashBalance:0};for(const k of Object.keys(total[cur]))total[cur][k]+=v[k]||0;}});return total;}
 const fuelLitersByType=type=>db.fuel.filter(x=>x.type===type).reduce((a,x)=>a+Number(x.liters||0),0);
 const fuelTripForDate=date=>{if(!date||!db.trips.length)return null;const day=String(date).slice(0,10);const same=db.trips.filter(t=>t.date===day);if(same.length)return same[same.length-1];const dated=db.trips.filter(t=>t.date&&t.date<=day).sort((a,b)=>String(b.date).localeCompare(String(a.date)));return dated[0]||db.trips.slice().sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')))[0]||null};
 function autoFuelTrip(){const d=val('f_date'),t=fuelTripForDate(d),s=document.getElementById('f_trip');if(s&&t){s.value=t.id;const hint=document.getElementById('f_trip_hint');if(hint)hint.textContent=`Автоматически выбран рейс по дате: ${t.no}`}}
@@ -217,7 +232,12 @@ function loginScreen(){return `<div class="card loginWrap"><h2>Вход в Truck
 function login(){const first=val('login_first').trim(),last=val('login_last').trim();if(!first||!last){alert('Введите имя и фамилию');return}
 db.user={name:first+' '+last,role:val('login_role'),authenticated:true};save();render('home')}
 function logout(){db.user.authenticated=false;save();render('home')}
-function home(){return `<h2>Панель управления</h2>
+function home(){const money=activeMoneyTotals();return `<h2>Панель управления</h2>
+<div class="card"><h3>💰 Деньги в активных рейсах</h3><div class="grid3">
+<div class="sublist"><div class="muted">Остаток наличных</div><b class="metric">${Object.entries(money).map(([c,v])=>`${v.cashBalance.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}`).join('<br>')||'0'}</b></div>
+<div class="sublist"><div class="muted">Снято наличными</div><b>${Object.entries(money).map(([c,v])=>`${v.withdrawn.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}`).join('<br>')||'0'}</b></div>
+<div class="sublist"><div class="muted">Траты по картам</div><b>${Object.entries(money).map(([c,v])=>`${v.cardSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}`).join('<br>')||'0'}</b></div>
+</div><div class="muted small">Остаток наличных = снятия наличных − расходы наличными − заправки за наличные. Суммы разных валют показываются отдельно.</div></div>
 <div class="grid3">
 <div class="card"><div class="muted">Пройдено всего, км</div><div class="metric">${kmTotal().toLocaleString('ru-RU')}</div></div>
 <div class="card"><div class="muted">Рейсы</div><div class="metric">${db.trips.length}</div></div>
@@ -228,6 +248,7 @@ function home(){return `<h2>Панель управления</h2>
 <div class="card"><h3>Рейсы, документы и расходы</h3>
 ${db.trips.slice().reverse().map(t=>{let docs=tripDocs(t),ex=tripExpenses(t),fu=tripFuel(t);return `<div class="item tripPanel">
 <b>${esc(t.no)}</b> <span class="badge">${esc(t.status)}</span><br>${esc(t.from)} → ${esc(t.to)}<br><b>Километраж отчёта: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)).toLocaleString('ru-RU')} км</b><br>
+${Object.entries(tripMoney(t)).map(([c,v])=>`<div class="sublist"><b>Деньги рейса (${esc(c)})</b><br>Остаток наличных: <b>${v.cashBalance.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</b><br>Снято наличными: ${v.withdrawn.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)} • Расходы наличными: ${v.cashSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}<br>Траты по картам: ${v.cardSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</div>`).join('')}
 <span class="muted">Дата: ${esc(t.date)} • ${esc(t.driver||'водитель не назначен')} • ${esc(t.truck||'тягач не назначен')}</span>
 <div class="sublist"><b>Документы (${docs.length})</b>${docs.map(d=>`<div class="small">📄 ${esc(d.type)}: ${esc(d.name)}</div>`).join('')||'<div class="muted">Нет документов</div>'}</div>
 <div class="sublist"><b>Расходы (${ex.length})</b>${ex.map(e=>`<div class="small ${e.payment==='card'?'expenseCard':'expenseCash'}">${esc(e.category||'Расход')} • ${esc(e.amount)} ${esc(e.currency)} • ${paymentLabel(e.payment)}${e.note?' • '+esc(e.note):''}</div>`).join('')||'<div class="muted">Нет денежных расходов</div>'}</div>
@@ -254,10 +275,11 @@ function buildBatchReport(trips,fuelRows,expenseRows,docsRows,closedAt,batchId){
  const fuelLine=type=>{const rows=fuelFor(type);const currencies=[...new Set(rows.map(x=>x.currency).filter(Boolean))];return `${fuelLabel(type)}: ${sum(rows,'liters').toFixed(2)} л; стоимость ${sum(rows,'cost').toFixed(2)}${currencies.length?` ${currencies.join('/')}`:''}`};
  const totalKm=trips.reduce((a,t)=>a+Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)),0);
  const tripLines=trips.map((t,i)=>`${i+1}. ${t.no||'Без номера'} | ${t.date||'Дата не указана'} | ${t.from||'—'} → ${t.to||'—'} | водитель: ${t.driver||'—'} | тягач: ${t.truck||'—'} | прицеп: ${t.trailer||'—'} | пробег: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0))} км`);
+ const financeLines=trips.flatMap(t=>Object.entries(tripMoney(t)).map(([cur,v])=>`${t.no||'Без номера'} | ${cur}: снято наличными ${v.withdrawn.toFixed(2)}; расходы наличными ${v.cashSpent.toFixed(2)}; остаток наличных ${v.cashBalance.toFixed(2)}; траты по картам ${v.cardSpent.toFixed(2)}`));
  const expenseLines=expenseRows.map((x,i)=>`${i+1}. ${x.operationType==='withdrawal'||x.category==='Снятие наличных'?'Снятие наличных':(x.category||'Расход')}: ${x.amount||0} ${x.currency||''}; оплата: ${paymentLabel(x.payment)}${x.bankCard?`; карта: ${x.bankCard}`:''}${x.trip?`; рейс: ${x.trip}`:''}${x.note?`; примечание: ${x.note}`:''}`);
  const fuelLines=fuelRows.map((x,i)=>`${i+1}. ${fuelLabel(x.type)}: ${x.liters||0} л; ${x.cost||0} ${x.currency||''}; ${x.station||'АЗС не указана'}${x.trip?`; рейс: ${x.trip}`:''}`);
  const docLines=docsRows.map((x,i)=>`${i+1}. ${x.trip||'Без рейса'} | ${x.type||'Документ'} | ${x.name||'Без названия'}${x.note?` | ${x.note}`:''}`);
- return [`ОБЩИЙ ОТЧЁТ ПО ВСЕМ РЕЙСАМ`,`Номер группового закрытия: ${batchId}`,`Дата и время закрытия: ${closedAt}`,`Закрыл: ${db.user.name||'—'}`,`Количество рейсов: ${trips.length}`,`Общий пробег: ${totalKm} км`,'',`РЕЙСЫ`,...tripLines,'',`ИТОГ ПО ТОПЛИВУ`,fuelLine('diesel'),fuelLine('adblue'),fuelLine('antigel'),`Всего записей заправок: ${fuelRows.length}`,'',`ДЕТАЛИ ЗАПРАВОК`,...(fuelLines.length?fuelLines:['Заправок нет']),'',`РАСХОДЫ И СНЯТИЕ НАЛИЧНЫХ`,`Количество операций: ${expenseRows.length}`,`Сумма операций по валютам:`,...([...new Set(expenseRows.map(x=>x.currency||'Без валюты'))].map(c=>`${c}: ${sum(expenseRows.filter(x=>(x.currency||'Без валюты')===c),'amount').toFixed(2)}`)),...(expenseLines.length?expenseLines:['Расходов нет']),'',`ДОКУМЕНТЫ`,...(docLines.length?docLines:['Документов нет']),'',`После закрытия активные рейсы, текущие расходы и текущие записи топлива перенесены в этот общий архивный отчёт.`].join('\n');
+ return [`ОБЩИЙ ОТЧЁТ ПО ВСЕМ РЕЙСАМ`,`Номер группового закрытия: ${batchId}`,`Дата и время закрытия: ${closedAt}`,`Закрыл: ${db.user.name||'—'}`,`Количество рейсов: ${trips.length}`,`Общий пробег: ${totalKm} км`,'',`РЕЙСЫ`,...tripLines,'',`ДЕНЕЖНЫЙ БАЛАНС ПО РЕЙСАМ`,...(financeLines.length?financeLines:['Денежных операций нет']),'',`ИТОГ ПО ТОПЛИВУ`,fuelLine('diesel'),fuelLine('adblue'),fuelLine('antigel'),`Всего записей заправок: ${fuelRows.length}`,'',`ДЕТАЛИ ЗАПРАВОК`,...(fuelLines.length?fuelLines:['Заправок нет']),'',`РАСХОДЫ И СНЯТИЕ НАЛИЧНЫХ`,`Количество операций: ${expenseRows.length}`,`Сумма операций по валютам:`,...([...new Set(expenseRows.map(x=>x.currency||'Без валюты'))].map(c=>`${c}: ${sum(expenseRows.filter(x=>(x.currency||'Без валюты')===c),'amount').toFixed(2)}`)),...(expenseLines.length?expenseLines:['Расходов нет']),'',`ДОКУМЕНТЫ`,...(docLines.length?docLines:['Документов нет']),'',`После закрытия активные рейсы, текущие расходы и текущие записи топлива перенесены в этот общий архивный отчёт.`].join('\n');
 }
 async function finishAllTrips(){
  const trips=[...db.trips];
@@ -307,7 +329,9 @@ function tripForm(t={},editing=false){
 function trips(){let edit=db.trips.find(x=>x.id===window.editingTripId);return `<h2>Рейсы</h2>
 <div class="card"><h3>${edit?'Редактирование рейса':'Новый рейс'}</h3>${tripForm(edit||{},!!edit)}</div>
 <div class="card"><h3>Список</h3>${db.trips.slice().reverse().map(t=>{let docs=tripDocs(t),ex=tripExpenses(t);return `<div class="item"><b>${esc(t.no)}</b> <span class="badge">${esc(t.status)}</span><br>${esc(t.from)} → ${esc(t.to)} • ${esc(t.weight)} т<br>Одометр: ${esc(t.startKm)} → ${esc(t.endKm)} км<br>Водитель: ${esc(t.driver||'—')} • Тягач: ${esc(t.truck||'—')}<br>
-<b>Пройдено: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)).toLocaleString('ru-RU')} км</b><br><span class="muted">Документов: ${docs.length} • Денежных расходов: ${ex.length}</span><br>
+<b>Пройдено: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)).toLocaleString('ru-RU')} км</b><br>
+${Object.entries(tripMoney(t)).map(([c,v])=>`<div class="sublist"><b>Финансы (${esc(c)})</b><br>Остаток наличных: <b>${v.cashBalance.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</b> • Снято: ${v.withdrawn.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}<br>Расходы наличными: ${v.cashSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)} • Траты по картам: ${v.cardSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</div>`).join('')}
+<span class="muted">Документов: ${docs.length} • Денежных расходов: ${ex.length}</span><br>
 <button class="action small" onclick="editTrip('${t.id}')">Редактировать</button> <button class="action small ok" onclick="docFor('${t.id}')">Добавить документ</button> <button class="action small" onclick="newExpenseFor('${t.id}')">Добавить расход</button> <button class="danger action small" onclick="del('trips','${t.id}')">Удалить</button></div>`}).join('')||'<div class="muted">Нет данных.</div>'}</div>`}
 function fleet(){return `<h2>Автопарк и сотрудники</h2>
 <div class="card"><h3>Водитель</h3><input id="d_name" placeholder="ФИО"><input id="d_phone" placeholder="Телефон"><button class="primary" onclick="addDriver()">Добавить</button></div>
