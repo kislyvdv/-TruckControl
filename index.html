@@ -149,7 +149,7 @@ table th{font-weight:800;color:#17465a}#excelPreviewModal .modalbox{width:min(96
 <header><div class="brand">🚚 TruckControl Enterprise</div><div class="sub" id="companyLabel">Локальный режим • офлайн</div></header>
 <main id="app"></main>
 <nav class="tabs">
-<button data-tab="home">Главная</button><button data-tab="trips">Рейсы</button><button data-tab="archive">Архив</button><button data-tab="expenses">Расходы</button><button data-tab="fleet">Автопарк</button><button data-tab="fuel">Топливо</button><button data-tab="more">Ещё</button>
+<button data-tab="home">Главная</button><button data-tab="trips">Рейсы</button><button data-tab="archive">Архив</button><button data-tab="expenses">Расходы</button><button data-tab="fleet">Автопарк</button><button data-tab="fuel">Топливо</button><button data-tab="downtimes">Простои</button><button data-tab="more">Ещё</button>
 </nav>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
@@ -157,9 +157,9 @@ const KEY='truckcontrol_enterprise_v1';
 let db=JSON.parse(localStorage.getItem(KEY)||'null')||{
 company:{name:'Моя транспортная компания',server:''},
 user:{name:'',role:'driver',authenticated:false},
-trips:[],archiveTrips:[],drivers:[],trucks:[],trailers:[],fuel:[],expenses:[],bankCards:[],fuelCards:[],route:[],docs:[],gps:[],maintenance:[]
+trips:[],archiveTrips:[],downtimes:[],drivers:[],trucks:[],trailers:[],fuel:[],expenses:[],bankCards:[],fuelCards:[],route:[],docs:[],gps:[],maintenance:[]
 };
-db.trips ||= []; db.archiveTrips ||= []; db.drivers ||= []; db.trucks ||= []; db.trailers ||= []; db.fuel ||= []; db.expenses ||= []; db.bankCards ||= []; db.fuelCards ||= []; db.route ||= []; db.docs ||= []; db.gps ||= []; db.maintenance ||= [];
+db.trips ||= []; db.archiveTrips ||= []; db.downtimes ||= []; db.drivers ||= []; db.trucks ||= []; db.trailers ||= []; db.fuel ||= []; db.expenses ||= []; db.bankCards ||= []; db.fuelCards ||= []; db.route ||= []; db.docs ||= []; db.gps ||= []; db.maintenance ||= [];
 db.fuel.forEach(x=>{if(!x.type)x.type='diesel'});
 let syncTimer=null;
 const localSave=()=>localStorage.setItem(KEY,JSON.stringify(db));
@@ -197,7 +197,7 @@ function autoFuelTrip(){const d=val('f_date'),t=fuelTripForDate(d),s=document.ge
 async function apiFetch(path,opts={}){const base=(db.company.server||'').replace(/\/$/,'');if(!base)throw new Error('URL сервера не задан');const headers={'Content-Type':'application/json',...(db.company.apiKey?{'X-API-Key':db.company.apiKey}:{})};const r=await fetch(base+path,{...opts,headers:{...headers,...(opts.headers||{})}});if(!r.ok)throw new Error((await r.text())||('HTTP '+r.status));return r.json()}
 function queueServerSave(){clearTimeout(syncTimer);syncTimer=setTimeout(pushServer,500)}
 async function pushServer(){clearTimeout(syncTimer);if(!db.company.server)return false;try{await apiFetch('/api/state',{method:'PUT',body:JSON.stringify(db)});setSyncStatus('Синхронизировано с сервером');return true}catch(e){setSyncStatus('Локально • сервер недоступен');return false}}
-async function loadServer(){if(!db.company.server){alert('Сначала укажите URL сервера');return}try{const wasAuth=db.user?.authenticated;const remote=await apiFetch('/api/state');db=remote;db.user.authenticated=!!wasAuth;db.trips ||= [];db.archiveTrips ||= [];db.drivers ||= [];db.trucks ||= [];db.trailers ||= [];db.fuel ||= [];db.expenses ||= [];db.route ||= [];db.docs ||= [];db.gps ||= []; db.maintenance ||= [];localSave();setSyncStatus('Данные загружены с сервера');render('home')}catch(e){alert('Не удалось загрузить данные: '+e.message)}}
+async function loadServer(){if(!db.company.server){alert('Сначала укажите URL сервера');return}try{const wasAuth=db.user?.authenticated;const remote=await apiFetch('/api/state');db=remote;db.user.authenticated=!!wasAuth;db.trips ||= [];db.archiveTrips ||= [];db.drivers ||= [];db.trucks ||= [];db.trailers ||= [];db.fuel ||= [];db.expenses ||= [];db.route ||= [];db.docs ||= [];db.gps ||= []; db.maintenance ||= [];db.downtimes ||= [];localSave();setSyncStatus('Данные загружены с сервера');render('home')}catch(e){alert('Не удалось загрузить данные: '+e.message)}}
 function setSyncStatus(t){const el=document.getElementById('syncStatus');if(el)el.textContent=t}
 
 const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
@@ -222,6 +222,7 @@ function render(tab='home'){
  if(tab==='expenses') a.innerHTML=expenses();
  if(tab==='fleet') a.innerHTML=fleet();
  if(tab==='fuel') a.innerHTML=fuel();
+ if(tab==='downtimes') a.innerHTML=downtimesPage();
  if(tab==='more') a.innerHTML=more();
  document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
 }
@@ -274,12 +275,15 @@ function buildBatchReport(trips,fuelRows,expenseRows,docsRows,closedAt,batchId){
  const fuelFor=type=>fuelRows.filter(x=>(x.type||'diesel')===type);
  const fuelLine=type=>{const rows=fuelFor(type);const currencies=[...new Set(rows.map(x=>x.currency).filter(Boolean))];return `${fuelLabel(type)}: ${sum(rows,'liters').toFixed(2)} л; стоимость ${sum(rows,'cost').toFixed(2)}${currencies.length?` ${currencies.join('/')}`:''}`};
  const totalKm=trips.reduce((a,t)=>a+Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)),0);
+ const downtimeRows=(db.downtimes||[]).filter(x=>trips.some(t=>t.id===x.tripId||(!x.tripId&&x.trip===t.no)));
+ const downtimeLines=trips.map(t=>{const rows=downtimeRows.filter(x=>x.tripId===t.id||(!x.tripId&&x.trip===t.no)),st=downtimeStats(rows);return `${t.no||'Без номера'}: всего ${fmtDowntime(st.total)}; `+downtimePlaces.map(p=>`${p} ${fmtDowntime(st.by[p])}`).join('; ')+ (rows.length?'\n'+rows.map(x=>`  • ${x.place}: ${x.startDate} ${x.startTime} — ${x.endDate} ${x.endTime}; ${fmtDowntime(downtimeDuration(x))}${x.comment?'; '+x.comment:''}`).join('\n'):'')});
+
  const tripLines=trips.map((t,i)=>`${i+1}. ${t.no||'Без номера'} | ${t.date||'Дата не указана'} | ${t.from||'—'} → ${t.to||'—'} | водитель: ${t.driver||'—'} | тягач: ${t.truck||'—'} | прицеп: ${t.trailer||'—'} | пробег: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0))} км`);
  const financeLines=trips.flatMap(t=>Object.entries(tripMoney(t)).map(([cur,v])=>`${t.no||'Без номера'} | ${cur}: снято наличными ${v.withdrawn.toFixed(2)}; расходы наличными ${v.cashSpent.toFixed(2)}; остаток наличных ${v.cashBalance.toFixed(2)}; траты по картам ${v.cardSpent.toFixed(2)}`));
  const expenseLines=expenseRows.map((x,i)=>`${i+1}. ${x.operationType==='withdrawal'||x.category==='Снятие наличных'?'Снятие наличных':(x.category||'Расход')}: ${x.amount||0} ${x.currency||''}; оплата: ${paymentLabel(x.payment)}${x.bankCard?`; карта: ${x.bankCard}`:''}${x.trip?`; рейс: ${x.trip}`:''}${x.note?`; примечание: ${x.note}`:''}`);
  const fuelLines=fuelRows.map((x,i)=>`${i+1}. ${fuelLabel(x.type)}: ${x.liters||0} л; ${x.cost||0} ${x.currency||''}; ${x.station||'АЗС не указана'}${x.trip?`; рейс: ${x.trip}`:''}`);
  const docLines=docsRows.map((x,i)=>`${i+1}. ${x.trip||'Без рейса'} | ${x.type||'Документ'} | ${x.name||'Без названия'}${x.note?` | ${x.note}`:''}`);
- return [`ОБЩИЙ ОТЧЁТ ПО ВСЕМ РЕЙСАМ`,`Номер группового закрытия: ${batchId}`,`Дата и время закрытия: ${closedAt}`,`Закрыл: ${db.user.name||'—'}`,`Количество рейсов: ${trips.length}`,`Общий пробег: ${totalKm} км`,'',`РЕЙСЫ`,...tripLines,'',`ДЕНЕЖНЫЙ БАЛАНС ПО РЕЙСАМ`,...(financeLines.length?financeLines:['Денежных операций нет']),'',`ИТОГ ПО ТОПЛИВУ`,fuelLine('diesel'),fuelLine('adblue'),fuelLine('antigel'),`Всего записей заправок: ${fuelRows.length}`,'',`ДЕТАЛИ ЗАПРАВОК`,...(fuelLines.length?fuelLines:['Заправок нет']),'',`РАСХОДЫ И СНЯТИЕ НАЛИЧНЫХ`,`Количество операций: ${expenseRows.length}`,`Сумма операций по валютам:`,...([...new Set(expenseRows.map(x=>x.currency||'Без валюты'))].map(c=>`${c}: ${sum(expenseRows.filter(x=>(x.currency||'Без валюты')===c),'amount').toFixed(2)}`)),...(expenseLines.length?expenseLines:['Расходов нет']),'',`ДОКУМЕНТЫ`,...(docLines.length?docLines:['Документов нет']),'',`После закрытия активные рейсы, текущие расходы и текущие записи топлива перенесены в этот общий архивный отчёт.`].join('\n');
+ return [`ОБЩИЙ ОТЧЁТ ПО ВСЕМ РЕЙСАМ`,`Номер группового закрытия: ${batchId}`,`Дата и время закрытия: ${closedAt}`,`Закрыл: ${db.user.name||'—'}`,`Количество рейсов: ${trips.length}`,`Общий пробег: ${totalKm} км`,'',`ПРОСТОИ ПО РЕЙСАМ`,...(downtimeLines.length?downtimeLines:['Простоев нет']),'',`РЕЙСЫ`,...tripLines,'',`ДЕНЕЖНЫЙ БАЛАНС ПО РЕЙСАМ`,...(financeLines.length?financeLines:['Денежных операций нет']),'',`ИТОГ ПО ТОПЛИВУ`,fuelLine('diesel'),fuelLine('adblue'),fuelLine('antigel'),`Всего записей заправок: ${fuelRows.length}`,'',`ДЕТАЛИ ЗАПРАВОК`,...(fuelLines.length?fuelLines:['Заправок нет']),'',`РАСХОДЫ И СНЯТИЕ НАЛИЧНЫХ`,`Количество операций: ${expenseRows.length}`,`Сумма операций по валютам:`,...([...new Set(expenseRows.map(x=>x.currency||'Без валюты'))].map(c=>`${c}: ${sum(expenseRows.filter(x=>(x.currency||'Без валюты')===c),'amount').toFixed(2)}`)),...(expenseLines.length?expenseLines:['Расходов нет']),'',`ДОКУМЕНТЫ`,...(docLines.length?docLines:['Документов нет']),'',`После закрытия активные рейсы, текущие расходы и текущие записи топлива перенесены в этот общий архивный отчёт.`].join('\n');
 }
 async function finishAllTrips(){
  const trips=[...db.trips];
@@ -292,7 +296,7 @@ async function finishAllTrips(){
  const report=buildBatchReport(trips,fuelRows,expenseRows,docsRows,closedAt,batchId);
  const confirmText=`Закрыть ВСЕ активные рейсы (${trips.length}) одним общим отчётом?\n\nВ общий отчёт войдут ${expenseRows.length} расходов/снятий и ${fuelRows.length} записей топлива (дизель, AdBlue, антигель).\n\nПосле закрытия активный список и счётчики топлива обнулятся. Данные останутся в архивном отчёте.`;
  if(!confirm(confirmText))return;
- const batchData={trips,fuel:fuelRows,expenses:expenseRows,docs:docsRows,closedAt,batchId,closedBy:db.user.name};
+ const batchData={trips,fuel:fuelRows,expenses:expenseRows,docs:docsRows,downtimes:(db.downtimes||[]).filter(x=>ids.has(x.tripId)),closedAt,batchId,closedBy:db.user.name};
  const archived=trips.map(t=>({...t,status:'Завершён',completedAt:closedAt,closedBy:db.user.name,batchId,batchTitle:batchId,report,batchData}));
  db.archiveTrips.push(...archived);
  db.trips=[];
@@ -329,10 +333,59 @@ function tripForm(t={},editing=false){
 function trips(){let edit=db.trips.find(x=>x.id===window.editingTripId);return `<h2>Рейсы</h2>
 <div class="card"><h3>${edit?'Редактирование рейса':'Новый рейс'}</h3>${tripForm(edit||{},!!edit)}</div>
 <div class="card"><h3>Список</h3>${db.trips.slice().reverse().map(t=>{let docs=tripDocs(t),ex=tripExpenses(t);return `<div class="item"><b>${esc(t.no)}</b> <span class="badge">${esc(t.status)}</span><br>${esc(t.from)} → ${esc(t.to)} • ${esc(t.weight)} т<br>Одометр: ${esc(t.startKm)} → ${esc(t.endKm)} км<br>Водитель: ${esc(t.driver||'—')} • Тягач: ${esc(t.truck||'—')}<br>
-<b>Пройдено: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)).toLocaleString('ru-RU')} км</b><br>
+<b>Пройдено: ${Math.max(0,Number(t.endKm||0)-Number(t.startKm||0)).toLocaleString('ru-RU')} км</b><br><b>Простои: ${fmtDowntime(downtimeStats(tripDowntimes(t)).total)}</b> • записей: ${tripDowntimes(t).length}<br>
 ${Object.entries(tripMoney(t)).map(([c,v])=>`<div class="sublist"><b>Финансы (${esc(c)})</b><br>Остаток наличных: <b>${v.cashBalance.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</b> • Снято: ${v.withdrawn.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}<br>Расходы наличными: ${v.cashSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)} • Траты по картам: ${v.cardSpent.toLocaleString('ru-RU',{maximumFractionDigits:2})} ${esc(c)}</div>`).join('')}
 <span class="muted">Документов: ${docs.length} • Денежных расходов: ${ex.length}</span><br>
-<button class="action small" onclick="editTrip('${t.id}')">Редактировать</button> <button class="action small ok" onclick="docFor('${t.id}')">Добавить документ</button> <button class="action small" onclick="newExpenseFor('${t.id}')">Добавить расход</button> <button class="danger action small" onclick="del('trips','${t.id}')">Удалить</button></div>`}).join('')||'<div class="muted">Нет данных.</div>'}</div>`}
+<button class="action small" onclick="addDowntimeForTrip('${t.id}')">Добавить простой</button> <button class="action small" onclick="editTrip('${t.id}')">Редактировать</button> <button class="action small ok" onclick="docFor('${t.id}')">Добавить документ</button> <button class="action small" onclick="newExpenseFor('${t.id}')">Добавить расход</button> <button class="danger action small" onclick="del('trips','${t.id}')">Удалить</button></div>`}).join('')||'<div class="muted">Нет данных.</div>'}</div>`}
+
+const downtimePlaces=['Загрузка','Выгрузка','Таможня','Китай','Граница','Другое'];
+function downtimeDuration(x){
+ const a=new Date(`${x.startDate}T${x.startTime||'00:00'}`),b=new Date(`${x.endDate}T${x.endTime||'00:00'}`);
+ const ms=b-a;return Number.isFinite(ms)&&ms>0?ms:0;
+}
+function fmtDowntime(ms){
+ const hours=ms/3600000,days=Math.floor(hours/24),rest=hours-days*24;
+ return `${hours.toFixed(2)} ч (${days} дн. ${rest.toFixed(2)} ч)`;
+}
+function tripDowntimes(t){return (db.downtimes||[]).filter(x=>x.tripId===t.id||(!x.tripId&&x.trip===t.no))}
+function downtimeStats(rows){
+ const total=rows.reduce((a,x)=>a+downtimeDuration(x),0),by={};
+ downtimePlaces.forEach(p=>by[p]=rows.filter(x=>x.place===p).reduce((a,x)=>a+downtimeDuration(x),0));
+ return {total,by};
+}
+function downtimesPage(){
+ const edit=(db.downtimes||[]).find(x=>x.id===window.editingDowntimeId);
+ const trips=[...db.trips,...db.archiveTrips.filter(t=>!db.trips.some(a=>a.id===t.id))];
+ const selected=edit?.tripId||window.selectedDowntimeTripId||db.trips[0]?.id||'';
+ const all=(db.downtimes||[]).slice().sort((a,b)=>`${b.startDate}T${b.startTime}`.localeCompare(`${a.startDate}T${a.startTime}`));
+ return `<h2>⏱ Простои</h2>
+ <div class="card"><h3>${edit?'Редактировать простой':'Зарегистрировать простой'}</h3>
+ <label>Рейс<select id="dt_trip"><option value="">Выберите рейс</option>${trips.map(t=>`<option value="${esc(t.id)}" ${selected===t.id?'selected':''}>${esc(t.no||'Без номера')} • ${esc(t.from||'')} → ${esc(t.to||'')}</option>`).join('')}</select></label>
+ <div class="grid"><label>Дата начала<input id="dt_start_date" type="date" value="${esc(edit?.startDate||new Date().toISOString().slice(0,10))}"></label><label>Время начала<input id="dt_start_time" type="time" value="${esc(edit?.startTime||'08:00')}"></label>
+ <label>Дата окончания<input id="dt_end_date" type="date" value="${esc(edit?.endDate||new Date().toISOString().slice(0,10))}"></label><label>Время окончания<input id="dt_end_time" type="time" value="${esc(edit?.endTime||'09:00')}"></label></div>
+ <label>Место простоя<select id="dt_place">${downtimePlaces.map(p=>`<option ${edit?.place===p?'selected':''}>${p}</option>`).join('')}</select></label>
+ <label>Комментарий<textarea id="dt_comment" placeholder="Причина простоя, подробности...">${esc(edit?.comment||'')}</textarea></label>
+ <div class="row"><button class="primary" onclick="${edit?`updateDowntime('${edit.id}')`:'addDowntime()'}">${edit?'Сохранить изменения':'Добавить простой'}</button>${edit?'<button class="action" onclick="cancelDowntimeEdit()">Отмена</button>':''}</div></div>
+ <div class="card"><h3>Сводка по рейсам</h3>${trips.map(t=>{const rows=tripDowntimes(t),st=downtimeStats(rows);return `<div class="item"><b>${esc(t.no||'Без номера')}</b> • ${esc(t.from||'')} → ${esc(t.to||'')}<br>Всего: <b>${fmtDowntime(st.total)}</b><div class="sublist">${downtimePlaces.map(p=>`${p}: ${fmtDowntime(st.by[p])}`).join('<br>')}</div></div>`}).join('')||'<div class="muted">Рейсов пока нет.</div>'}</div>
+ <div class="card"><h3>История простоев</h3>${all.map(x=>{const t=trips.find(t=>t.id===x.tripId);return `<div class="item"><b>${esc(t?.no||x.trip||'Рейс не найден')}</b> • <span class="badge">${esc(x.place)}</span><br>${esc(x.startDate)} ${esc(x.startTime)} → ${esc(x.endDate)} ${esc(x.endTime)}<br><b>${fmtDowntime(downtimeDuration(x))}</b><br>${esc(x.comment||'Без комментария')}<div class="row"><button class="action small" onclick="editDowntime('${x.id}')">Редактировать</button><button class="danger action small" onclick="deleteDowntime('${x.id}')">Удалить</button></div></div>`}).join('')||'<div class="muted">Простоев пока нет.</div>'}</div>`;
+}
+function addDowntime(){
+ const x={id:id(),tripId:val('dt_trip'),startDate:val('dt_start_date'),startTime:val('dt_start_time'),endDate:val('dt_end_date'),endTime:val('dt_end_time'),place:val('dt_place'),comment:val('dt_comment')};
+ if(!x.tripId||!x.startDate||!x.startTime||!x.endDate||!x.endTime){alert('Заполните рейс, дату и время начала и окончания');return}
+ if(downtimeDuration(x)<=0){alert('Окончание простоя должно быть позже начала');return}
+ const t=[...db.trips,...db.archiveTrips].find(t=>t.id===x.tripId);x.trip=t?.no||'';
+ db.downtimes.push(x);window.selectedDowntimeTripId=null;save();render('downtimes');
+}
+function updateDowntime(i){
+ const x=db.downtimes.find(a=>a.id===i);if(!x)return;
+ Object.assign(x,{tripId:val('dt_trip'),startDate:val('dt_start_date'),startTime:val('dt_start_time'),endDate:val('dt_end_date'),endTime:val('dt_end_time'),place:val('dt_place'),comment:val('dt_comment')});
+ if(!x.tripId||downtimeDuration(x)<=0){alert('Проверьте рейс и период: окончание должно быть позже начала');return}
+ x.trip=[...db.trips,...db.archiveTrips].find(t=>t.id===x.tripId)?.no||x.trip;window.editingDowntimeId=null;window.selectedDowntimeTripId=null;save();render('downtimes');
+}
+function addDowntimeForTrip(i){window.selectedDowntimeTripId=i;window.editingDowntimeId=null;render('downtimes');scrollTo(0,0)}
+function editDowntime(i){window.editingDowntimeId=i;render('downtimes');scrollTo(0,0)}
+function cancelDowntimeEdit(){window.editingDowntimeId=null;render('downtimes')}
+function deleteDowntime(i){if(!confirm('Удалить запись о простое?'))return;db.downtimes=db.downtimes.filter(x=>x.id!==i);save();render('downtimes')}
 function fleet(){return `<h2>Автопарк и сотрудники</h2>
 <div class="card"><h3>Водитель</h3><input id="d_name" placeholder="ФИО"><input id="d_phone" placeholder="Телефон"><button class="primary" onclick="addDriver()">Добавить</button></div>
 <div class="card"><h3>Тягач</h3><input id="tr_plate" placeholder="Госномер"><input id="tr_model" placeholder="Марка/модель"><button class="primary" onclick="addTruck()">Добавить</button></div>
@@ -406,7 +459,7 @@ function cancelExpenseEdit(){window.editingExpenseId=null;window.newExpenseTripI
 function addRoute(){db.route.push({id:id(),city:val('r_city'),type:val('r_type'),note:val('r_note'),date:val('r_date')});save();render('more')}
 function editRoute(i){let x=db.route.find(a=>a.id===i);if(!x)return;let city=prompt('Город / пункт',x.city);if(city===null)return;let type=prompt('Тип',x.type);if(type===null)return;let note=prompt('Примечание',x.note||'');if(note===null)return;x.city=city.trim();x.type=type.trim();x.note=note.trim();save();render('more')}
 function saveSettings(){db.company.name=val('c_name');db.company.server=val('server');db.company.apiKey=val('apiKey');db.user.name=val('u_name');db.user.role=val('u_role');save();render('more')}
-function del(type,x){db[type]=db[type].filter(a=>a.id!==x);save();render(type==='trips'?'trips':type==='fuel'?'fuel':type==='expenses'?'expenses':type==='docs'?'more':type==='route'?'more':'fleet')}
+function del(type,x){db[type]=db[type].filter(a=>a.id!==x);save();render(type==='trips'?'trips':type==='fuel'?'fuel':type==='expenses'?'expenses':type==='downtimes'?'downtimes':type==='docs'?'more':type==='route'?'more':'fleet')}
 
 function docFor(tripId){
  let trip=db.trips.find(x=>x.id===tripId); if(!trip)return;
@@ -447,6 +500,7 @@ function editDoc(i){
 function gps(){if(!navigator.geolocation){alert('GPS недоступен в этом браузере');return}navigator.geolocation.getCurrentPosition(p=>{let x={date:now(),lat:p.coords.latitude,lon:p.coords.longitude,accuracy:p.coords.accuracy};db.gps.push(x);save();document.getElementById('gpsout').textContent=`${x.lat}, ${x.lon} • точность ${Math.round(x.accuracy)} м`},e=>alert('Не удалось получить GPS: '+e.message),{enableHighAccuracy:true,timeout:10000})}
 function addMaintenance(){db.maintenance.push({id:id(),date:val('m_date'),km:val('m_km'),truck:val('m_truck'),trailer:val('m_trailer'),type:val('m_type'),note:val('m_note'),cost:val('m_cost'),currency:val('m_currency')||'KZT'});save();render('more')}
 function exportExcel(){if(!window.XLSX){alert('Для Excel нужен интернет.');return}const wb=XLSX.utils.book_new();const columns={
+'Простои':[['trip','Номер рейса'],['place','Место простоя'],['startDate','Дата начала'],['startTime','Время начала'],['endDate','Дата окончания'],['endTime','Время окончания'],['durationHours','Продолжительность, ч'],['comment','Комментарий']],
 'Рейсы':[['no','Номер рейса'],['date','Дата'],['from','Откуда'],['to','Куда'],['weight','Вес, т'],['status','Статус'],['startKm','Начальный пробег, км'],['endKm','Конечный пробег, км'],['driver','Водитель'],['truck','Тягач'],['trailer','Прицеп']],
 'Архив рейсов':[['no','Номер рейса'],['date','Дата'],['from','Откуда'],['to','Куда'],['weight','Вес, т'],['status','Статус'],['startKm','Начальный пробег, км'],['endKm','Конечный пробег, км'],['driver','Водитель'],['truck','Тягач'],['trailer','Прицеп'],['completedAt','Дата и время завершения'],['closedBy','Кем закрыт'],['report','Итоговый отчёт']],
 'Водители':[['name','ФИО водителя'],['phone','Телефон']], 'Тягачи':[['plate','Государственный номер'],['model','Модель']], 'Прицепы':[['plate','Государственный номер'],['type','Тип']],
@@ -454,7 +508,7 @@ function exportExcel(){if(!window.XLSX){alert('Для Excel нужен инте�
 'Расходы':[['operationType','Тип операции'],['category','Категория'],['date','Дата'],['amount','Сумма'],['currency','Валюта'],['payment','Способ оплаты'],['bankCard','Банковская карта'],['trip','Номер рейса'],['note','Примечание']],
 'Банковские карты':[['name','Название карты']], 'Техническое обслуживание':[['date','Дата'],['km','Пробег, км'],['truck','Тягач'],['trailer','Прицеп'],['type','Вид работ'],['note','Описание работ'],['cost','Стоимость'],['currency','Валюта']],
 'Маршрут':[['city','Населённый пункт'],['type','Тип точки'],['note','Примечание'],['date','Дата']], 'Документы':[['trip','Номер рейса'],['type','Тип документа'],['name','Название файла'],['note','Примечание'],['mime','Формат файла']], 'GPS':[['date','Дата и время'],['lat','Широта'],['lon','Долгота'],['accuracy','Точность, м']]};
-const sheets={'Рейсы':db.trips,'Архив рейсов':db.archiveTrips||[],'Водители':db.drivers,'Тягачи':db.trucks,'Прицепы':db.trailers,'Топливо':db.fuel,'Расходы':db.expenses,'Банковские карты':(db.bankCards||[]).map(name=>({name})),'Техническое обслуживание':db.maintenance,'Маршрут':db.route,'Документы':db.docs,'GPS':db.gps};
+const sheets={'Рейсы':db.trips,'Архив рейсов':db.archiveTrips||[],'Простои':(db.downtimes||[]).map(x=>({...x,durationHours:(downtimeDuration(x)/3600000).toFixed(2)})),'Водители':db.drivers,'Тягачи':db.trucks,'Прицепы':db.trailers,'Топливо':db.fuel,'Расходы':db.expenses,'Банковские карты':(db.bankCards||[]).map(name=>({name})),'Техническое обслуживание':db.maintenance,'Маршрут':db.route,'Документы':db.docs,'GPS':db.gps};
 for(const [title,rows] of Object.entries(sheets)){const cols=columns[title];const data=[cols.map(c=>c[1]),...rows.map(row=>cols.map(([key])=>{let v=row[key]??'';if(key==='payment')v=title==='Топливо'?({cash:'Наличные',card:'Банковская карта',fuelcard:'Топливная карта'}[v]||v):paymentLabel(v);if(key==='operationType')v=v==='withdrawal'?'Снятие наличных':'Расход';if(key==='type'&&title==='Топливо')v=({diesel:'Дизель',adblue:'AdBlue',antigel:'Антигель'}[v]||v);return v}))];const ws=XLSX.utils.aoa_to_sheet(data);XLSX.utils.book_append_sheet(wb,ws,title);ws['!cols']=cols.map((c,i)=>({wch:Math.min(Math.max(String(c[1]).length+4,16),32)}));ws['!autofilter']={ref:ws['!ref']};ws['!freeze']={xSplit:0,ySplit:1};}XLSX.writeFile(wb,'TruckControl_Отчёт.xlsx')}
 function csv(){let rows=[['Рейс','Дата','Откуда','Куда','Вес т','Статус','Начальный км','Конечный км','Километраж отчёта','Водитель','Тягач','Прицеп']].concat(db.trips.map(x=>[x.no,x.date,x.from,x.to,x.weight,x.status,x.startKm,x.endKm,Math.max(0,Number(x.endKm||0)-Number(x.startKm||0)),x.driver,x.truck,x.trailer]));let s=rows.map(r=>r.map(v=>`"${String(v??'').replaceAll('"','""')}"`).join(';')).join('\\n');download('TruckControl_Trips.csv','text/csv;charset=utf-8',s)}
 function backup(){download('TruckControl_Backup.json','application/json',JSON.stringify(db,null,2))}

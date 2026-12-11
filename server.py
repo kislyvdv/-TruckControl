@@ -23,6 +23,7 @@ TABLES = {
     'docs': ['id','tripId','trip','type','name','note','data','mime'],
     'gps': ['id','date','lat','lon','accuracy'],
     'maintenance': ['id','date','km','truck','type','note','cost'],
+    'downtimes': ['id','tripId','trip','startDate','startTime','endDate','endTime','place','comment'],
 }
 
 SCHEMA = '''
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS route (id TEXT PRIMARY KEY, city TEXT, type TEXT, not
 CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, tripId TEXT, trip TEXT, type TEXT, name TEXT, note TEXT, data TEXT, mime TEXT);
 CREATE TABLE IF NOT EXISTS gps (id TEXT PRIMARY KEY, date TEXT, lat REAL, lon REAL, accuracy REAL);
 CREATE TABLE IF NOT EXISTS maintenance (id TEXT PRIMARY KEY, date TEXT, km TEXT, truck TEXT, type TEXT, note TEXT, cost TEXT);
+CREATE TABLE IF NOT EXISTS downtimes (id TEXT PRIMARY KEY, tripId TEXT, trip TEXT, startDate TEXT, startTime TEXT, endDate TEXT, endTime TEXT, place TEXT, comment TEXT);
 '''
 
 def conn():
@@ -108,6 +110,7 @@ def export_excel(state):
             'route': ('Маршрут', [('city','Населённый пункт'),('type','Тип точки'),('note','Примечание'),('date','Дата')]),
             'docs': ('Документы', [('trip','Номер рейса'),('type','Тип документа'),('name','Название файла'),('note','Примечание'),('mime','Формат файла')]),
             'gps': ('GPS', [('date','Дата и время'),('lat','Широта'),('lon','Долгота'),('accuracy','Точность, м')]),
+            'downtimes': ('Простои', [('trip','Номер рейса'),('place','Место простоя'),('startDate','Дата начала'),('startTime','Время начала'),('endDate','Дата окончания'),('endTime','Время окончания'),('durationHours','Продолжительность, ч'),('comment','Комментарий')]),
         }
         for key, (title, fields) in definitions.items():
             ws = wb.create_sheet(title)
@@ -118,6 +121,13 @@ def export_excel(state):
                 values=[]
                 for field, _ in fields:
                     value = row.get(field, '')
+                    if field == 'durationHours' and key == 'downtimes':
+                        try:
+                            from datetime import datetime
+                            start = datetime.fromisoformat(str(row.get('startDate',''))+'T'+str(row.get('startTime','00:00')))
+                            end = datetime.fromisoformat(str(row.get('endDate',''))+'T'+str(row.get('endTime','00:00')))
+                            value = max(0, (end-start).total_seconds()/3600)
+                        except Exception: value = 0
                     if field == 'mileage':
                         try: value=max(0,float(row.get('endKm') or 0)-float(row.get('startKm') or 0))
                         except (TypeError, ValueError): value=0
